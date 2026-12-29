@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin Login - Mana Accounts Academy</title>
+<link rel="icon" href="logo.png">
+<link rel="stylesheet" href="portal.css">
+</head>
+<body>
+<header><a href="index.html" class="brand"><img src="logo.png" alt="">Mana Accounts Academy</a><span>Admin Login</span></header>
+<main>
+<div id="login" class="card" style="max-width:380px;margin:32px auto" hidden>
+  <img src="logo.png" alt="Mana Accounts Academy" class="biglogo">
+  <h2>Admin Login</h2>
+  <form onsubmit="doLogin(event)">
+    <label for="user">Username</label><input id="user" required autocomplete="username">
+    <label for="pass">Password</label><input id="pass" type="password" required autocomplete="current-password">
+    <button type="submit">Login</button>
+  </form>
+  
+</div>
+<div id="app" hidden>
+  <nav class="tabs" aria-label="Menu"><button data-tab="students" onclick="show(this)"><span>👥</span>Students</button><button data-tab="exams" onclick="show(this)"><span>📝</span>Exams</button><button data-tab="materials" onclick="show(this)"><span>📚</span>Materials</button><button data-tab="calendar" onclick="show(this)"><span>📅</span>Calendar</button><button data-tab="reports" onclick="show(this)"><span>📈</span>Progress</button><button class="out" onclick="logout()"><span>🚪</span>Logout</button></nav>
+  <div id="view"></div>
+</div>
+</main>
+<div id="msg"></div>
+<script src="config.js"></script>
+<script>const ROLE = 'admin';</script>
+<script src="portal.js"></script>
+<script>
+
+let students = [], report = [];
+const COURSES = ['AP','AR','R2R'];
+const courseOptions = all => (all ? '<option value="ALL">All courses</option>' : '') + COURSES.map(c => `<option>${c}</option>`).join('');
+const portalUrl = () => new URL('student.html', location.href).href;
+const getStudents = async () => students = await api('listStudents');
+
+function picker(){
+  const active = students.filter(s => s.status === 'active');
+  if(!active.length) return '<p class="muted">No active students. Approve students first.</p>';
+  return `<label>Students</label><div class="pick"><label><input type="checkbox" onchange="pickAll(this)"><b>Select all shown</b></label>
+    ${active.map(s => `<label class="st" data-c="${esc(s.courses)}"><input type="checkbox" name="st" value="${esc(s.id)}">${esc(s.name)} <span class="muted">${esc(s.courses)}</span></label>`).join('')}</div>`;
+}
+function pickAll(box){
+  document.querySelectorAll('.pick .st').forEach(l => { if(!l.hidden) l.querySelector('input').checked = box.checked; });
+}
+const picked = () => [...document.querySelectorAll('input[name=st]:checked')].map(i => i.value);
+
+let qCount = 0;
+function addQuestion(){
+  const n = ++qCount, div = document.createElement('div');
+  div.className = 'card q';
+  div.innerHTML = `<label>Question</label><textarea class="qt"></textarea>` +
+    [0,1,2,3].map(i => `<label><input type="radio" name="ans${n}" value="${i}">Option ${'ABCD'[i]} (tick if correct)</label><input class="op">`).join('') +
+    `<button class="sec" onclick="this.parentNode.remove()">Remove question</button>`;
+  $('#questions').appendChild(div);
+}
+function postExam(btn){
+  run(async () => {
+    const questions = [...document.querySelectorAll('.q')].map((d, i) => {
+      const a = d.querySelector('input[type=radio]:checked');
+      if(!a) throw new Error(`Tick the correct answer for question ${i+1}`);
+      return {q: d.querySelector('.qt').value.trim(), options: [...d.querySelectorAll('.op')].map(o => o.value.trim()), answer: Number(a.value)};
+    });
+    if(!$('#eStart').value || !$('#eEnd').value) throw new Error('Choose start and end time');
+    await api('saveExam', {title: $('#eTitle').value, course: $('#eCourse').value, duration: $('#eDur').value,
+      start: new Date($('#eStart').value).toISOString(), end: new Date($('#eEnd').value).toISOString(),
+      students: picked(), questions});
+    toast('Exam posted and students emailed'); reload();
+  }, btn);
+}
+function schedule(btn){
+  run(async () => {
+    if(!$('#cStart').value) throw new Error('Choose date and time');
+    await api('saveEvent', {type: $('#cType').value, title: $('#cTitle').value, notes: $('#cNotes').value,
+      duration: $('#cDur').value, start: new Date($('#cStart').value).toISOString(), students: picked()});
+    toast('Scheduled and students emailed'); reload();
+  }, btn);
+}
+function remove(action, id, btn, question){
+  if(confirm(question)) run(async () => { await api(action, {id}); reload(); }, btn);
+}
+const delEvent = (id, btn) => remove('deleteEvent', id, btn, 'Cancel this class/exam and email the students?');
+
+function approve(id, btn){
+  run(async () => { await api('approve', {id, portalUrl: portalUrl()}); toast('Password emailed to the student'); reload(); }, btn);
+}
+function addStudent(btn){
+  run(async () => {
+    await api('saveStudent', {name: $('#sName').value, email: $('#sEmail').value, mobile: $('#sMobile').value,
+      courses: $('#sCourse').value === 'ALL' ? 'All' : $('#sCourse').value, portalUrl: portalUrl()});
+    toast('Student added and password emailed'); reload();
+  }, btn);
+}
+function upload(btn){
+  run(async () => {
+    const f = $('#mFile').files[0];
+    if(!f || !$('#mTitle').value.trim()) throw new Error('Choose a title and a file');
+    if(f.size > 8 * 1024 * 1024) throw new Error('File must be under 8 MB');
+    const data = await new Promise((ok, no) => { const r = new FileReader();
+      r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(f); });
+    await api('upload', {title: $('#mTitle').value, course: $('#mCourse').value, fileName: f.name, mime: f.type, data});
+    toast('Uploaded'); reload();
+  }, btn);
+}
+function progress(id){
+  const s = students.find(x => x.id === id);
+  const mine = report.filter(r => r.studentId === id).sort((a, b) => new Date(a.date) - new Date(b.date));
+  const avg = mine.length ? Math.round(mine.reduce((t, r) => t + r.score / r.total, 0) / mine.length * 100) : 0;
+  $('#view').innerHTML = `<div class="card"><h2>${esc(s.name)}</h2><p>${mine.length} exams · Average ${avg}%</p>` +
+    mine.map(r => { const p = Math.round(r.score / r.total * 100); return `<div class="row" style="display:block"><b>${esc(r.exam)}</b>
+      <span class="muted">${esc(r.course)} · ${when(r.date)}</span><div>${r.score}/${r.total} (${p}%)</div><div class="bar"><i style="width:${p}%"></i></div></div>`; }).join('') +
+    '<button onclick="reload()">Back</button></div>';
+}
+
+const VIEWS = {
+  async students(){
+    await getStudents();
+    $('#view').innerHTML = `<div class="card"><h3>Add student</h3><label>Name</label><input id="sName"><label>Email</label><input id="sEmail" type="email">
+      <label>Mobile</label><input id="sMobile"><label>Course</label><select id="sCourse">${courseOptions(true)}</select>
+      <button onclick="addStudent(this)">Add and email password</button></div>
+      <div class="card"><h3>Students (${students.length})</h3>${students.map(s => `<div class="row"><div><b>${esc(s.name)}</b>
+      <div class="muted">${esc(s.email)} · ${esc(s.courses)} · ${esc(s.status)}</div></div><div>
+      <button onclick="approve('${esc(s.id)}',this)">${s.status === 'active' ? 'Reset password' : 'Approve'}</button>
+      <button class="del" onclick="remove('deleteStudent','${esc(s.id)}',this,'Delete this student?')">Delete</button></div></div>`).join('')}</div>`;
+  },
+  async exams(){
+    await getStudents();
+    const exams = await api('listExams'); qCount = 0;
+    $('#view').innerHTML = `<div class="card"><h3>Post a live exam</h3><label>Title</label><input id="eTitle">
+      <label>Course</label><select id="eCourse">${courseOptions(true)}</select>
+      <label>Opens at</label><input id="eStart" type="datetime-local"><label>Closes at</label><input id="eEnd" type="datetime-local">
+      <label>Duration (minutes)</label><input id="eDur" type="number" min="1" value="30">${picker()}
+      <div id="questions"></div><button class="sec" onclick="addQuestion()">+ Add question</button>
+      <button onclick="postExam(this)">Post exam</button></div>
+      <div class="card"><h3>Posted exams</h3>${exams.map(e => `<div class="row"><div><b>${esc(e.title)}</b>
+      <div class="muted">${when(e.start)} to ${when(e.end)} · ${e.done}/${e.count} submitted</div></div>
+      <button class="del" onclick="remove('deleteExam','${esc(e.id)}',this,'Delete this exam and its results?')">Delete</button></div>`).join('') || '<p class="muted">No exams yet.</p>'}</div>`;
+    addQuestion();
+  },
+  async materials(){
+    const list = await api('materials');
+    $('#view').innerHTML = `<div class="card"><h3>Upload material</h3><label>Title</label><input id="mTitle">
+      <label>Course</label><select id="mCourse">${courseOptions(true)}</select><label>File (max 8 MB)</label><input id="mFile" type="file">
+      <button onclick="upload(this)">Upload</button></div>
+      <div class="card"><h3>Materials</h3>${list.map(m => `<div class="row"><div><b>${esc(m.title)}</b><div class="muted">${esc(m.course)} · ${esc(m.fileName)}</div></div>
+      <div><button class="sec" onclick="download('${esc(m.id)}',this)">Download</button>
+      <button class="del" onclick="remove('deleteMaterial','${esc(m.id)}',this,'Delete this file?')">Delete</button></div></div>`).join('') || '<p class="muted">No files yet.</p>'}</div>`;
+  },
+  async calendar(){
+    await getStudents();
+    const events = await api('events');
+    $('#view').innerHTML = calendarHTML(events) + `<div class="card"><h3>Schedule a class or exam reminder</h3>
+      <label>Type</label><select id="cType"><option value="class">Class</option><option value="exam">Exam</option></select>
+      <label>Title</label><input id="cTitle"><label>Date and time</label><input id="cStart" type="datetime-local">
+      <label>Duration (minutes)</label><input id="cDur" type="number" min="1" value="90">
+      <label>Notes / meeting link</label><textarea id="cNotes"></textarea>${picker()}
+      <button onclick="schedule(this)">Schedule and email</button></div>
+      <div class="card"><h3>Schedule</h3>${eventRows(events, true)}</div>`;
+  },
+  async reports(){
+    await getStudents(); report = await api('report');
+    $('#view').innerHTML = `<div class="card"><h3>Progress reports</h3>` + (students.filter(s => s.status === 'active').map(s => {
+      const n = report.filter(r => r.studentId === s.id).length;
+      return `<div class="row"><div><b>${esc(s.name)}</b><div class="muted">${esc(s.courses)} · ${n} exams written</div></div>
+        <button onclick="progress('${esc(s.id)}')">View</button></div>`;
+    }).join('') || '<p class="muted">No active students.</p>') + '</div>';
+  }
+};
+
+start();
+</script>
+</body>
+</html>
