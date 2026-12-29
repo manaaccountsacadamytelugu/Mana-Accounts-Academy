@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Student Login - Mana Accounts Academy</title>
+<link rel="stylesheet" href="portal.css">
+</head>
+<body>
+<header><a href="index.html">← Mana Accounts Academy</a><span>Student Login</span></header>
+<main>
+<div id="login" class="card" style="max-width:380px;margin:40px auto" hidden>
+  <h2>Student Login</h2>
+  <form onsubmit="doLogin(event)">
+    <label for="user">Email</label><input id="user" required autocomplete="username">
+    <label for="pass">Password</label><input id="pass" type="password" required autocomplete="current-password">
+    <button type="submit">Login</button>
+  </form>
+  <p class="muted" style="margin-top:12px">Password comes to your email after the admin approves your registration.</p>
+</div>
+<div id="app" hidden>
+  <nav class="tabs"><button data-tab="exams" onclick="show(this)">Exams</button><button data-tab="calendar" onclick="show(this)">Calendar</button><button data-tab="materials" onclick="show(this)">Materials</button><button class="sec" onclick="logout()">Logout</button></nav>
+  <div id="view"></div>
+</div>
+</main>
+<div id="msg"></div>
+<script src="config.js"></script>
+<script>const ROLE = 'student';</script>
+<script src="portal.js"></script>
+<script>
+
+let current = null, answers = [], clock = null;
+const delEvent = () => {};
+function startExam(id, btn){
+  run(async () => {
+    current = await api('startExam', {id}); answers = current.questions.map(() => -1);
+    try { const saved = JSON.parse(sessionStorage.getItem('ans_' + id)); if(saved) answers = saved; } catch(e){}
+    const end = Date.now() + current.secondsLeft * 1000;
+    $('nav.tabs').hidden = true;
+    $('#view').innerHTML = `<div id="timer"></div><div class="card"><h2>${esc(current.title)}</h2>` +
+      current.questions.map((q, i) => `<div class="row" style="display:block"><b>${i+1}. ${esc(q.q)}</b>` +
+        q.options.map((o, j) => `<label><input type="radio" name="q${i}" ${answers[i] === j ? 'checked' : ''} onchange="choose(${i},${j})">${esc(o)}</label>`).join('') + '</div>').join('') +
+      `<button id="submitExam" onclick="confirm('Submit your answers?') && submitExam()">Submit exam</button></div>`;
+    const tick = () => {
+      const left = Math.max(0, Math.round((end - Date.now()) / 1000));
+      $('#timer').textContent = `Time left ${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}`;
+      if(!left){ clearInterval(clock); submitExam(); }
+    };
+    clock = setInterval(tick, 1000); tick();
+  }, btn);
+}
+function choose(i, j){ answers[i] = j; sessionStorage.setItem('ans_' + current.id, JSON.stringify(answers)); }
+function submitExam(){
+  run(async () => {
+    const paper = await api('submitExam', {id: current.id, answers});
+    clearInterval(clock); sessionStorage.removeItem('ans_' + current.id); $('nav.tabs').hidden = false;
+    $('#view').innerHTML = paperHTML(paper); scrollTo(0, 0);
+  }, $('#submitExam'));
+}
+function review(id, btn){ run(async () => { $('#view').innerHTML = paperHTML(await api('review', {id})); }, btn); }
+
+const VIEWS = {
+  async exams(){
+    const list = await api('myExams'), now = new Date();
+    list.sort((a, b) => new Date(b.start) - new Date(a.start));
+    $('#view').innerHTML = `<div class="card"><h3>My exams</h3>${list.map(e => {
+      const action = e.submitted ? `<button class="sec" onclick="review('${esc(e.id)}',this)">${e.score}/${e.total} · View answers</button>`
+        : now < new Date(e.start) ? '<span class="muted">Upcoming</span>'
+        : now > new Date(e.end) ? '<span class="muted">Closed</span>'
+        : `<button onclick="startExam('${esc(e.id)}',this)">Start exam</button>`;
+      return `<div class="row"><div><b>${esc(e.title)}</b><div class="muted">${when(e.start)} to ${when(e.end)} · ${e.duration} min</div></div>${action}</div>`;
+    }).join('') || '<p class="muted">No exams assigned yet.</p>'}</div>`;
+  },
+  async calendar(){
+    const events = await api('events');
+    $('#view').innerHTML = calendarHTML(events) + `<div class="card"><h3>My schedule</h3>${eventRows(events)}</div>`;
+  },
+  async materials(){
+    const list = await api('materials');
+    $('#view').innerHTML = `<div class="card"><h3>Study materials</h3>${list.map(m => `<div class="row"><div><b>${esc(m.title)}</b>
+      <div class="muted">${esc(m.course)}</div></div><button onclick="download('${esc(m.id)}',this)">Download</button></div>`).join('') || '<p class="muted">No files yet.</p>'}</div>`;
+  }
+};
+
+start();
+</script>
+</body>
+</html>
