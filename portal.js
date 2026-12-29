@@ -1,0 +1,92 @@
+// Shared helpers for admin.html and student.html
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const when = iso => new Date(iso).toLocaleString('en-IN', {dateStyle:'medium', timeStyle:'short'});
+const KEY = 'maa_' + ROLE;
+let token = sessionStorage.getItem(KEY) || '';
+
+function toast(text){
+  const m = $('#msg'); m.textContent = text; m.style.display = 'block';
+  clearTimeout(toast.t); toast.t = setTimeout(() => m.style.display = 'none', 4000);
+}
+async function api(action, data = {}){
+  if(!API_URL) throw new Error('Portal is not connected yet (config.js is empty).');
+  // text/plain avoids a CORS preflight, which Apps Script cannot answer
+  const res = await fetch(API_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
+    body: JSON.stringify({...data, action, token})});
+  const out = await res.json();
+  if(!out.ok){
+    if(out.error === 'SESSION_EXPIRED'){ logout(); throw new Error('Please login again'); }
+    throw new Error(out.error);
+  }
+  return out.data;
+}
+// Runs a task, shows errors, and blocks double clicks
+async function run(fn, button){
+  if(button) button.disabled = true;
+  try { await fn(); } catch(e){ toast(e.message); }
+  finally { if(button) button.disabled = false; }
+}
+function logout(){ sessionStorage.removeItem(KEY); token = ''; location.reload(); }
+async function doLogin(e){
+  e.preventDefault();
+  await run(async () => {
+    const out = await api('login', {role: ROLE, user: $('#user').value, password: $('#pass').value});
+    token = out.token; sessionStorage.setItem(KEY, token); start();
+  }, e.submitter);
+}
+function start(){
+  $('#login').hidden = !!token; $('#app').hidden = !token;
+  if(token) show(document.querySelector('nav.tabs button'));
+}
+function show(btn){
+  document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('on', b === btn));
+  $('#view').innerHTML = '<p class="muted">Loading...</p>';
+  run(() => VIEWS[btn.dataset.tab]());
+}
+const reload = () => show(document.querySelector('nav.tabs button.on'));
+
+async function download(id, button){
+  await run(async () => {
+    const f = await api('download', {id});
+    const bytes = Uint8Array.from(atob(f.data), c => c.charCodeAt(0));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes], {type: f.mime})); a.download = f.fileName;
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }, button);
+}
+
+// Month calendar + list of events
+let calMonth = new Date(); calMonth.setDate(1);
+function calendarHTML(events){
+  const y = calMonth.getFullYear(), m = calMonth.getMonth();
+  const onDay = d => events.filter(e => new Date(e.start).toDateString() === new Date(y, m, d).toDateString());
+  let cells = ['Su','Mo','Tu','We','Th','Fr','Sa'].map(d => `<div class="h">${d}</div>`).join('');
+  cells += '<div class="off"></div>'.repeat(new Date(y, m, 1).getDay());
+  for(let d = 1; d <= new Date(y, m + 1, 0).getDate(); d++){
+    const list = onDay(d);
+    cells += list.length
+      ? `<div class="ev" title="${esc(list.map(e => e.title).join(', '))}" onclick="toast(this.title)">${d}</div>`
+      : `<div>${d}</div>`;
+  }
+  return `<div class="card"><div class="row"><button class="sec" onclick="moveMonth(-1)">‹</button>
+    <h3>${calMonth.toLocaleString('en-IN', {month:'long', year:'numeric'})}</h3>
+    <button class="sec" onclick="moveMonth(1)">›</button></div><div class="cal">${cells}</div></div>`;
+}
+function moveMonth(n){ calMonth.setMonth(calMonth.getMonth() + n); reload(); }
+function eventRows(events, canDelete){
+  const sorted = [...events].sort((a, b) => new Date(b.start) - new Date(a.start));
+  return sorted.map(e => `<div class="row"><div><b>${e.type === 'exam' ? '📝' : '📘'} ${esc(e.title)}</b>
+    <div class="muted">${when(e.start)} · ${e.duration} min${e.count ? ' · ' + e.count + ' students' : ''}</div>
+    ${e.notes ? `<div class="muted">${esc(e.notes)}</div>` : ''}</div>
+    ${canDelete && !e.examId ? `<button class="del" onclick="delEvent('${esc(e.id)}',this)">Cancel</button>` : ''}</div>`).join('')
+    || '<p class="muted">Nothing scheduled yet.</p>';
+}
+function paperHTML(p){
+  return `<div class="card"><h2>${esc(p.title)}</h2><h3>Score: ${p.score} / ${p.total}</h3>` +
+    p.questions.map((q, i) => `<div class="row" style="display:block"><b>${i+1}. ${esc(q.q)}</b>` +
+      q.options.map((o, j) => `<div class="${j === q.answer ? 'right' : j === q.yours ? 'wrong' : ''}">${esc(o)}
+        ${j === q.answer ? ' ✅ Correct answer' : ''}${j === q.yours ? ' (your answer)' : ''}</div>`).join('') +
+      (q.yours === -1 ? '<div class="muted">Not answered</div>' : '') + '</div>').join('') +
+    '<button onclick="reload()">Back</button></div>';
+}
